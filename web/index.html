@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nvim.wasm</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #0e1014;
+      overflow: hidden;
+    }
+    /* boot log + non-JSPI fallback */
+    #screen {
+      box-sizing: border-box;
+      width: 100vw;
+      height: 100vh;
+      margin: 0;
+      padding: 2rem 2.5rem;
+      overflow-y: auto;
+      font: 15px/1.5 "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+      color: #d8dee9;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .banner { color: #a3be8c; }
+    .sys    { color: #616e88; }
+    .err    { color: #bf616a; }
+    .out    { color: #d8dee9; }
+    /* the live editor grid */
+    #gridwrap {
+      display: none;
+      width: 100vw;
+      height: 100vh;
+      align-items: center;
+      justify-content: center;
+    }
+    body.interactive #gridwrap { display: flex; }
+    body.interactive #screen  { display: none; }
+    #grid { outline: none; }
+  </style>
+</head>
+<body>
+  <pre id="screen"></pre>
+  <div id="gridwrap"><canvas id="grid" tabindex="0"></canvas></div>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

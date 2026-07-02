@@ -1,0 +1,225 @@
+// Canvas renderer for Neovim's ext_linegrid UI protocol
+// (:help ui-linegrid). Single outer grid (grid 1), full repaint on flush —
+// a fullscreen terminal is a few thousand cells, trivial for canvas 2D.
+const DEFAULT_FONT_PX = 16;
+const DEFAULT_FONT_FAMILY = '"JetBrains Mono", "Fira Code", ui-monospace, "DejaVu Sans Mono", monospace';
+
+function cssColor(rgb) {
+  return `#${rgb.toString(16).padStart(6, "0")}`;
+}
+
+export class GridRenderer {
+  constructor(canvas, font = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.dpr = window.devicePixelRatio || 1;
+    this.fontPx = font.px || DEFAULT_FONT_PX;
+    // a configured family still falls back to the monospace stack
+    this.fontFamily = font.family
+      ? `"${font.family}", ${DEFAULT_FONT_FAMILY}`
+      : DEFAULT_FONT_FAMILY;
+
+    this.ctx.font = `${this.fontPx}px ${this.fontFamily}`;
+    const m = this.ctx.measureText("M");
+    this.cellW = Math.ceil(m.width);
+    const ascent = m.fontBoundingBoxAscent ?? this.fontPx * 0.8;
+    const descent = m.fontBoundingBoxDescent ?? this.fontPx * 0.25;
+    this.cellH = Math.ceil(ascent + descent);
+    this.baseline = Math.ceil(ascent);
+
+    this.cols = 0;
+    this.rows = 0;
+    this.cells = []; // rows × cols of { text, hl }
+    this.attrs = new Map([[0, {}]]);
+    this.defaultFg = 0xffffff;
+    this.defaultBg = 0x000000;
+    this.defaultSp = 0xff0000;
+    this.cursor = { row: 0, col: 0 };
+    this.busy = false;
+    this.modeInfo = [];
+    this.modeIdx = 0;
+  }
+
+  // cols/rows that fit the viewport wrapper; what nvim_ui_attach should use.
+  // (Measure the parent, not the canvas: before the first grid_resize the
+  // canvas still has its default 300×150 intrinsic size.)
+  fitSize() {
+    const rect = (this.canvas.parentElement ?? this.canvas).getBoundingClientRect();
+    return {
+      cols: Math.max(20, Math.floor(rect.width / this.cellW)),
+      rows: Math.max(5, Math.floor(rect.height / this.cellH)),
+    };
+  }
+
+  // One ui event batch: [[name, args...], ...] where each entry carries the
+  // event name followed by one or more argument tuples.
+  handleRedraw(batch) {
+    for (const [name, ...calls] of batch) {
+      const handler = this[`ev_${name}`];
+      if (handler === undefined) continue;
+      for (const args of calls) handler.call(this, ...args);
+    }
+  }
+
+  ev_grid_resize(grid, cols, rows) {
+    if (grid !== 1) return;
+    const old = this.cells;
+    this.cols = cols;
+    this.rows = rows;
+    this.cells = Array.from({ length: rows }, (_, y) =>
+      Array.from({ length: cols }, (_, x) => old[y]?.[x] ?? { text: " ", hl: 0 })
+    );
+    const cssW = cols * this.cellW;
+    const cssH = rows * this.cellH;
+    this.canvas.width = Math.round(cssW * this.dpr);
+    this.canvas.height = Math.round(cssH * this.dpr);
+    this.canvas.style.width = `${cssW}px`;
+    this.canvas.style.height = `${cssH}px`;
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+  }
+
+  ev_default_colors_set(fg, bg, sp) {
+    if (fg >= 0) this.defaultFg = fg;
+    if (bg >= 0) this.defaultBg = bg;
+    if (sp >= 0) this.defaultSp = sp;
+  }
+
+  ev_hl_attr_define(id, rgbAttrs) {
+    this.attrs.set(id, rgbAttrs);
+  }
+
+  ev_grid_line(grid, row, colStart, cells) {
+    if (grid !== 1 || row >= this.rows) return;
+    const line = this.cells[row];
+    let col = colStart;
+    let hl = 0;
+    for (const cell of cells) {
+      const text = cell[0];
+      if (cell.length > 1) hl = cell[1];
+      const repeat = cell.length > 2 ? cell[2] : 1;
+      for (let i = 0; i < repeat && col < this.cols; i++, col++) {
+        line[col] = { text, hl };
+      }
+    }
+  }
+
+  ev_grid_clear(grid) {
+    if (grid !== 1) return;
+    for (const line of this.cells) {
+      for (let x = 0; x < this.cols; x++) line[x] = { text: " ", hl: 0 };
+    }
+  }
+
+  ev_grid_scroll(grid, top, bot, left, right, rows) {
+    if (grid !== 1) return;
+    if (rows > 0) {
+      for (let y = top; y < bot - rows; y++) {
+        for (let x = left; x < right; x++) this.cells[y][x] = this.cells[y + rows][x];
+      }
+    } else if (rows < 0) {
+      for (let y = bot - 1; y >= top - rows; y--) {
+        for (let x = left; x < right; x++) this.cells[y][x] = this.cells[y + rows][x];
+      }
+    }
+  }
+
+  ev_grid_cursor_goto(grid, row, col) {
+    if (grid !== 1) return;
+    this.cursor = { row, col };
+  }
+
+  ev_mode_info_set(cursorStyleEnabled, modeInfo) {
+    this.modeInfo = modeInfo;
+  }
+
+  ev_mode_change(mode, modeIdx) {
+    this.modeIdx = modeIdx;
+  }
+
+  ev_busy_start() { this.busy = true; }
+  ev_busy_stop() { this.busy = false; }
+
+  ev_flush() {
+    this.draw();
+  }
+
+  resolve(hlId) {
+    const a = this.attrs.get(hlId) ?? {};
+    let fg = a.foreground ?? this.defaultFg;
+    let bg = a.background ?? this.defaultBg;
+    if (a.reverse) [fg, bg] = [bg, fg];
+    return { fg, bg, sp: a.special ?? this.defaultSp, attrs: a };
+  }
+
+  draw() {
+    const { ctx, cellW, cellH } = this;
+    ctx.fillStyle = cssColor(this.defaultBg);
+    ctx.fillRect(0, 0, this.cols * cellW, this.rows * cellH);
+    ctx.textBaseline = "alphabetic";
+
+    for (let y = 0; y < this.rows; y++) {
+      const line = this.cells[y];
+      // backgrounds first (run-length batched)
+      for (let x = 0; x < this.cols; ) {
+        const { bg } = this.resolve(line[x].hl);
+        let end = x + 1;
+        while (end < this.cols && this.resolve(line[end].hl).bg === bg) end++;
+        if (bg !== this.defaultBg) {
+          ctx.fillStyle = cssColor(bg);
+          ctx.fillRect(x * cellW, y * cellH, (end - x) * cellW, cellH);
+        }
+        x = end;
+      }
+      // glyphs + decorations
+      for (let x = 0; x < this.cols; x++) {
+        const cell = line[x];
+        const { fg, sp, attrs } = this.resolve(cell.hl);
+        if (cell.text !== " " && cell.text !== "") {
+          ctx.font = `${attrs.italic ? "italic " : ""}${attrs.bold ? "bold " : ""}${this.fontPx}px ${this.fontFamily}`;
+          ctx.fillStyle = cssColor(fg);
+          ctx.fillText(cell.text, x * cellW, y * cellH + this.baseline);
+        }
+        if (attrs.underline || attrs.undercurl || attrs.underdouble || attrs.underdotted) {
+          ctx.fillStyle = cssColor(attrs.undercurl ? sp : fg);
+          ctx.fillRect(x * cellW, y * cellH + cellH - 2, cellW, 1);
+        }
+        if (attrs.strikethrough) {
+          ctx.fillStyle = cssColor(fg);
+          ctx.fillRect(x * cellW, y * cellH + Math.floor(cellH / 2), cellW, 1);
+        }
+      }
+    }
+
+    if (!this.busy) this.drawCursor();
+  }
+
+  drawCursor() {
+    const { row, col } = this.cursor;
+    if (row >= this.rows || col >= this.cols) return;
+    const info = this.modeInfo[this.modeIdx] ?? {};
+    const shape = info.cursor_shape ?? "block";
+    const pct = info.cell_percentage > 0 ? info.cell_percentage / 100 : 1;
+    const { ctx, cellW, cellH } = this;
+    const x = col * cellW;
+    const y = row * cellH;
+
+    if (shape === "block") {
+      const cell = this.cells[row][col];
+      const { fg, bg } = this.resolve(cell.hl);
+      ctx.fillStyle = cssColor(fg);
+      ctx.fillRect(x, y, cellW, cellH);
+      if (cell.text !== " " && cell.text !== "") {
+        ctx.fillStyle = cssColor(bg);
+        ctx.font = `${this.fontPx}px ${this.fontFamily}`;
+        ctx.fillText(cell.text, x, y + this.baseline);
+      }
+    } else if (shape === "vertical") {
+      ctx.fillStyle = cssColor(this.defaultFg);
+      ctx.fillRect(x, y, Math.max(1, Math.round(cellW * pct)), cellH);
+    } else {
+      const h = Math.max(1, Math.round(cellH * pct));
+      ctx.fillStyle = cssColor(this.defaultFg);
+      ctx.fillRect(x, y + cellH - h, cellW, h);
+    }
+  }
+}

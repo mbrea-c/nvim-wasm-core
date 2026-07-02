@@ -1,0 +1,97 @@
+# Static webroot that boots nvim.wasm in a browser: web/ page +
+# @bjorn3/browser_wasi_shim (MIT) for the WASI imports + the $VIMRUNTIME tree
+# as a gzipped tar unpacked into the shim's in-memory FS.
+#
+# This is a configurable builder (exposed as `lib.<system>.mkNvimWasmWeb`);
+# `packages.nvim-wasm-web` is simply `mkNvimWasmWeb { }`. Configuration:
+#
+#   mkNvimWasmWeb {
+#     initLua = ./init.lua;              # or a string of Lua
+#     plugins = [ vimPlugins.mini-nvim ];# runtime dirs -> pack/web/start/*
+#     font = { family = "Iosevka"; px = 18; };
+#     env = { NVIM_APPNAME = "demo"; };  # extra guest environment
+#     extraXdg = ./xdg;                  # raw overlay over the /xdg tree
+#   }
+#
+# Guest filesystem contract (what web/main.js mounts):
+#   /runtime  <- runtime.tar.gz  ($VIMRUNTIME)
+#   /xdg      <- config.tar.gz   (XDG_CONFIG_HOME=/xdg/config -> config/nvim/init.lua,
+#                                 XDG_DATA_HOME=/xdg/data -> data/nvim/site/pack/web/start/<plugin>)
+#   /work     <- empty, writable (HOME; swap/state/log live here)
+# Font + env reach the page through config.json.
+{
+  lib,
+  runCommandLocal,
+  fetchzip,
+  writeText,
+  nvim-wasi,
+}:
+lib.makeOverridable (
+  {
+    plugins ? [ ],
+    initLua ? null,
+    font ? { },
+    env ? { },
+    extraXdg ? null,
+  }:
+  let
+    browserWasiShim = fetchzip {
+      url = "https://registry.npmjs.org/@bjorn3/browser_wasi_shim/-/browser_wasi_shim-0.4.2.tgz";
+      hash = "sha256-lfKZk1ZFchBCqon+Pr+PoT1Kb6Hq8O+0NKsalWEfCnI=";
+    };
+    configJson = writeText "config.json" (
+      builtins.toJSON {
+        font = {
+          family = font.family or null;
+          px = font.px or null;
+        };
+        inherit env;
+      }
+    );
+    initLuaFile =
+      if initLua == null then
+        null
+      else if lib.isString initLua then
+        writeText "init.lua" initLua
+      else
+        initLua;
+    hasXdg = plugins != [ ] || initLuaFile != null || extraXdg != null;
+  in
+  runCommandLocal "nvim-wasm-web"
+    {
+      nvimWasi = nvim-wasi;
+      inherit browserWasiShim;
+    }
+    ''
+      mkdir -p $out/wasi
+      cp ${../../web}/index.html ${../../web}/*.js $out/
+      cp "$browserWasiShim"/dist/*.js $out/wasi/
+      cp "$browserWasiShim"/LICENSE-MIT $out/wasi/
+      cp "$nvimWasi"/nvim.wasm $out/
+      cp ${configJson} $out/config.json
+      # GNU format: long paths become 'L' entries, which web/untar.js
+      # understands. -h: web/untar.js skips symlinks, so materialize them.
+      tar --format=gnu -h -C "$nvimWasi"/runtime -czf $out/runtime.tar.gz .
+      ${lib.optionalString hasXdg ''
+        mkdir -p xdg/config/nvim "xdg/data/nvim/site/pack/web/start"
+        ${lib.optionalString (initLuaFile != null) ''
+          cp ${initLuaFile} xdg/config/nvim/init.lua
+        ''}
+        ${lib.concatStrings (
+          lib.imap0 (i: p: ''
+            cp -r ${p} "xdg/data/nvim/site/pack/web/start/${
+              # getName chokes on path-typed plugins (string context); the
+              # directory name is cosmetic (:scriptnames) anyway
+              if lib.isDerivation p then lib.getName p else "plugin-${toString i}"
+            }"
+          '') plugins
+        )}
+        ${lib.optionalString (extraXdg != null) ''
+          chmod -R u+w xdg
+          cp -r ${extraXdg}/. xdg/
+        ''}
+        chmod -R u+w xdg
+        tar --format=gnu -h -C xdg -czf $out/config.tar.gz .
+      ''}
+    ''
+)
