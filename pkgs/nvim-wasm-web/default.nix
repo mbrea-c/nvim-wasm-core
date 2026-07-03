@@ -7,6 +7,10 @@
 #
 #   mkNvimWasmWeb {
 #     initLua = ./init.lua;              # or a string of Lua
+#     extraLuaFiles = {                  # rtp lua/ modules: keys are paths
+#       "site/util.lua" = ./util.lua;    # under lua/ -> require("site.util");
+#     };                                 # values are files or strings of Lua
+#     extraLuaDirs = [ ./lua ];          # trees overlaid onto rtp lua/
 #     plugins = [ vimPlugins.mini-nvim ];# runtime dirs -> pack/web/start/*
 #     font = { family = "Iosevka"; px = 18; };
 #     env = { NVIM_APPNAME = "demo"; };  # extra guest environment
@@ -30,6 +34,8 @@ lib.makeOverridable (
   {
     plugins ? [ ],
     initLua ? null,
+    extraLuaFiles ? { },
+    extraLuaDirs ? [ ],
     font ? { },
     env ? { },
     extraXdg ? null,
@@ -55,7 +61,10 @@ lib.makeOverridable (
         writeText "init.lua" initLua
       else
         initLua;
-    hasXdg = plugins != [ ] || initLuaFile != null || extraXdg != null;
+    # Same string-or-file convenience as initLua, per extraLuaFiles value.
+    luaFileOf = name: v: if lib.isString v then writeText (baseNameOf name) v else v;
+    hasExtraLua = extraLuaFiles != { } || extraLuaDirs != [ ];
+    hasXdg = plugins != [ ] || initLuaFile != null || hasExtraLua || extraXdg != null;
   in
   runCommandLocal "nvim-wasm-web"
     {
@@ -77,6 +86,20 @@ lib.makeOverridable (
         ${lib.optionalString (initLuaFile != null) ''
           cp ${initLuaFile} xdg/config/nvim/init.lua
         ''}
+        # rtp lua/ modules: the config dir is on the runtimepath, so anything
+        # under config/nvim/lua/ is require()-able — how a site splits its
+        # code into multiple files without shipping a whole plugin.
+        ${lib.concatStrings (
+          lib.mapAttrsToList (name: v: ''
+            mkdir -p "$(dirname "xdg/config/nvim/lua/${name}")"
+            cp ${luaFileOf name v} "xdg/config/nvim/lua/${name}"
+          '') extraLuaFiles
+        )}
+        ${lib.concatMapStrings (dir: ''
+          mkdir -p xdg/config/nvim/lua
+          cp -r ${dir}/. xdg/config/nvim/lua/
+          chmod -R u+w xdg/config/nvim/lua
+        '') extraLuaDirs}
         ${lib.concatStrings (
           lib.imap0 (i: p: ''
             cp -r ${p} "xdg/data/nvim/site/pack/web/start/${

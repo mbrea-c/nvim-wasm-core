@@ -43,6 +43,12 @@ inputs.nvim-wasm-core.lib.${system}.mkNvimWasmWeb {
   # Lua string or a file; becomes /xdg/config/nvim/init.lua (XDG_CONFIG_HOME).
   initLua = ./init.lua;
 
+  # Extra modules on the rtp lua/ path, so init.lua can be split into files
+  # without shipping a plugin. Keys are paths under lua/ (values: file or Lua
+  # string); dirs are whole trees overlaid onto lua/.
+  extraLuaFiles = { "site/util.lua" = ./util.lua; };  # require("site.util")
+  extraLuaDirs = [ ./lua ];
+
   # Plugin runtime dirs; installed under pack/web/start/* on the packpath.
   plugins = [ pkgs.vimPlugins.mini-nvim ];
 

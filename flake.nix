@@ -440,6 +440,57 @@
                 touch "$out"
               '';
 
+          # The consumer config tree: initLua + extraLuaFiles/extraLuaDirs all
+          # land on the Lua rtp of the shipped XDG tree. Untars config.tar.gz,
+          # asserts the layout, then boots nvim.wasm against it — init.lua
+          # require()s a module from each surface and writes the markers out
+          # through the WASI fs.
+          web-config-rtp =
+            let
+              webroot = self.lib.${system}.mkNvimWasmWeb {
+                initLua = ''
+                  local ok, out = pcall(function()
+                    return require("site.util") .. " " .. require("mods.marker")
+                  end)
+                  vim.fn.writefile({ ok and out or ("ERR " .. tostring(out)) }, "/work/rtp.txt")
+                  vim.cmd("qa!")
+                '';
+                extraLuaFiles = {
+                  "mods/marker.lua" = ./pkgs/nvim-wasm-web/test/marker.lua;
+                };
+                extraLuaDirs = [ ./pkgs/nvim-wasm-web/test/lua ];
+              };
+            in
+            pkgs.runCommandLocal "web-config-rtp"
+              {
+                nativeBuildInputs = [ pkgs.wasmtime ];
+                nvimWasi = self.packages.${system}.nvim-wasi;
+              }
+              ''
+                mkdir xdg work
+                tar -xzf ${webroot}/config.tar.gz -C xdg
+                for f in config/nvim/init.lua config/nvim/lua/mods/marker.lua config/nvim/lua/site/util.lua; do
+                  if [ ! -f "xdg/$f" ]; then
+                    echo "FAIL: $f missing from config.tar.gz" >&2
+                    exit 1
+                  fi
+                done
+
+                export HOME="$TMPDIR"
+                wasmtime run -W exceptions=y \
+                  --dir "$nvimWasi/runtime::/runtime" --dir xdg::/xdg --dir work::/work \
+                  --env VIMRUNTIME=/runtime --env HOME=/work --env TMPDIR=/work \
+                  --env XDG_CONFIG_HOME=/xdg/config --env XDG_DATA_HOME=/xdg/data \
+                  "$nvimWasi/nvim.wasm" --headless
+                content="$(cat work/rtp.txt)"
+                echo "rtp modules: $content"
+                if [ "$content" != "from-dir from-file" ]; then
+                  echo "FAIL: rtp modules did not load" >&2
+                  exit 1
+                fi
+                touch "$out"
+              '';
+
           hello-runs =
             pkgs.runCommandLocal "hello-runs"
               {
