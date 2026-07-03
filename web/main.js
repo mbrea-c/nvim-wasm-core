@@ -25,6 +25,7 @@ import { encode, StreamDecoder } from "./msgpack.js";
 import { StdinDevice, StdoutDevice, makeAsyncPollOneoff } from "./nvim_io.js";
 import { GridRenderer } from "./renderer.js";
 import { keyToNvim } from "./keys.js";
+import { createMouseAdapter } from "./mouse.js";
 
 const screen = document.getElementById("screen");
 
@@ -171,7 +172,60 @@ async function runInteractive(module, runtimeContents, xdgContents, config) {
     e.preventDefault();
     stdin.push(encode([2, "nvim_input", [keys]]));
   });
-  canvas.addEventListener("mousedown", () => canvas.focus());
+
+  // Mouse + touch → nvim_input_mouse (grid 0: no ext_multigrid). The adapter
+  // owns the px→cell math and tap/scroll gestures; this is pure DOM plumbing.
+  const mouse = createMouseAdapter({
+    cellW: renderer.cellW,
+    cellH: renderer.cellH,
+    send: (button, action, modifier, row, col) =>
+      stdin.push(encode([2, "nvim_input_mouse", [button, action, modifier, 0, row, col]])),
+  });
+  const mouseArg = (e) => ({
+    x: e.offsetX,
+    y: e.offsetY,
+    button: e.button,
+    deltaX: e.deltaX,
+    deltaY: e.deltaY,
+    deltaMode: e.deltaMode,
+    shiftKey: e.shiftKey,
+    ctrlKey: e.ctrlKey,
+    altKey: e.altKey,
+    metaKey: e.metaKey,
+  });
+  // touches carry client coords only; make them canvas-relative like offsetX
+  const touchArg = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const t = e.changedTouches[0];
+    return { x: t.clientX - rect.left, y: t.clientY - rect.top };
+  };
+  canvas.style.touchAction = "none"; // the guest scrolls, not the page
+  canvas.addEventListener("mousedown", (e) => {
+    canvas.focus();
+    e.preventDefault();
+    mouse.mousedown(mouseArg(e));
+  });
+  canvas.addEventListener("mouseup", (e) => mouse.mouseup(mouseArg(e)));
+  canvas.addEventListener("mousemove", (e) => mouse.mousemove(mouseArg(e)));
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    mouse.wheel(mouseArg(e));
+  }, { passive: false });
+  // right-click belongs to the guest ('mousemodel'), not the browser menu
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("touchstart", (e) => {
+    canvas.focus();
+    e.preventDefault();
+    mouse.touchstart(touchArg(e));
+  }, { passive: false });
+  canvas.addEventListener("touchmove", (e) => {
+    e.preventDefault();
+    mouse.touchmove(touchArg(e));
+  }, { passive: false });
+  canvas.addEventListener("touchend", (e) => {
+    e.preventDefault();
+    mouse.touchend();
+  }, { passive: false });
 
   let resizeTimer = null;
   window.addEventListener("resize", () => {
@@ -264,7 +318,7 @@ window.addEventListener("error", (e) => {
 });
 
 async function main() {
-  println("nvim.wasm — upstream Neovim on wasm32-wasi [ui-client build 2026-07-02]", "banner");
+  println("nvim.wasm — upstream Neovim on wasm32-wasi [ui-client build 2026-07-03 +mouse]", "banner");
   println("");
   try {
     if (!hasJSPI()) {

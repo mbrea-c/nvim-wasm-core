@@ -25,7 +25,9 @@ SharedArrayBuffer and no COOP/COEP headers**:
   `javascript.options.wasm_js_promise_integration` pref.
 - **Drive** the UI over Neovim's msgpack-RPC: nvim runs as `nvim --embed`
   (the same server every GUI talks to) and `web/` is the UI client — a canvas
-  `ext_linegrid` renderer plus keyboard → `nvim_input` mapping.
+  `ext_linegrid` renderer, keyboard → `nvim_input`, and mouse/touch →
+  `nvim_input_mouse` (buttons, drag, wheel with px accumulation; on
+  touchscreens a tap is a left click and a finger drag scrolls).
 
 ## Usage
 

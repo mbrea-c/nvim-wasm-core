@@ -491,6 +491,20 @@
                 touch "$out"
               '';
 
+          # The web client's mouse/touch → nvim_input_mouse adapter is DOM-free
+          # pure logic (px→cell, drag/move dedupe, wheel accumulation, tap vs
+          # touch-scroll), so it runs under plain node — the one piece of web/
+          # with behavior worth pinning without a browser.
+          web-mouse-unit =
+            pkgs.runCommandLocal "web-mouse-unit"
+              {
+                nativeBuildInputs = [ pkgs.nodejs ];
+              }
+              ''
+                node --test ${./web}/mouse.test.mjs
+                touch "$out"
+              '';
+
           hello-runs =
             pkgs.runCommandLocal "hello-runs"
               {
