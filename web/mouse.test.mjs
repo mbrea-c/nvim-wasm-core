@@ -9,15 +9,35 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMouseAdapter } from "./mouse.js";
 
-// cellW=10/cellH=20 keeps px→cell math easy to eyeball.
+// cellW=10/cellH=20 keeps px→cell math easy to eyeball. `clock` fakes
+// performance.now + requestAnimationFrame so fling physics run
+// deterministically: step(dt) advances time and fires the pending frame.
 function make() {
   const sent = [];
+  let t = 0;
+  let pending = [];
   const m = createMouseAdapter({
     cellW: 10,
     cellH: 20,
     send: (...args) => sent.push(args),
+    now: () => t,
+    schedule: (cb) => pending.push(cb),
   });
-  return { m, sent };
+  const clock = {
+    advance(dt) {
+      t += dt;
+    },
+    step(dt) {
+      t += dt;
+      const frame = pending;
+      pending = [];
+      for (const cb of frame) cb();
+    },
+    get scheduled() {
+      return pending.length > 0;
+    },
+  };
+  return { m, sent, clock };
 }
 
 test("press/release map px to cells, buttons by index", () => {
@@ -99,15 +119,95 @@ test("a touch tap is a left click at the touched cell", () => {
 });
 
 test("a touch drag scrolls: finger up = wheel down, and is not a tap", () => {
-  const { m, sent } = make();
+  const { m, sent, clock } = make();
   m.touchstart({ x: 5, y: 100 });
+  clock.advance(16);
   m.touchmove({ x: 5, y: 75 }); // 25px up: one wheel down (cellH 20), acc 5
+  clock.advance(16);
   m.touchmove({ x: 5, y: 35 }); // 40px more: two wheel down
   m.touchend();
   // ticks land at the CURRENT finger cell — that's the window being scrolled
-  assert.deepEqual(sent, [
+  assert.deepEqual(sent.slice(0, 3), [
     ["wheel", "down", "", 3, 0],
     ["wheel", "down", "", 1, 0],
     ["wheel", "down", "", 1, 0],
   ]);
+});
+
+test("a fast swipe flings: ticks keep coming after touchend, then decay out", () => {
+  const { m, sent, clock } = make();
+  m.touchstart({ x: 5, y: 400 });
+  // 2.5 px/ms upward — an emphatic flick
+  clock.advance(16);
+  m.touchmove({ x: 5, y: 360 });
+  clock.advance(16);
+  m.touchmove({ x: 5, y: 320 });
+  clock.advance(16);
+  m.touchmove({ x: 5, y: 280 });
+  m.touchend();
+  assert.ok(clock.scheduled, "no fling frame scheduled after a fast swipe");
+
+  const before = sent.length;
+  let frames = 0;
+  while (clock.scheduled && frames < 1000) {
+    clock.step(16);
+    frames++;
+  }
+  assert.ok(frames < 1000, "fling never stopped");
+  const extra = sent.slice(before);
+  assert.ok(extra.length >= 3, `expected momentum ticks, got ${extra.length}`);
+  // all momentum ticks continue the gesture: wheel down at the release cell
+  for (const call of extra) {
+    assert.deepEqual(call, ["wheel", "down", "", 14, 0]);
+  }
+});
+
+test("a slow drag does not fling", () => {
+  const { m, sent, clock } = make();
+  m.touchstart({ x: 5, y: 100 });
+  clock.advance(100);
+  m.touchmove({ x: 5, y: 95 }); // 0.05 px/ms: a deliberate nudge
+  clock.advance(100);
+  m.touchmove({ x: 5, y: 90 });
+  m.touchend();
+  assert.equal(clock.scheduled, false);
+});
+
+test("touching down during a fling stops it, and that touch is not a tap", () => {
+  const { m, sent, clock } = make();
+  m.touchstart({ x: 5, y: 400 });
+  clock.advance(16);
+  m.touchmove({ x: 5, y: 350 });
+  clock.advance(16);
+  m.touchmove({ x: 5, y: 300 });
+  m.touchend();
+  assert.ok(clock.scheduled);
+  clock.step(16); // fling is live
+
+  m.touchstart({ x: 5, y: 200 }); // finger down: stop the scroll
+  clock.step(16);
+  const before = sent.length;
+  clock.step(16);
+  assert.equal(sent.length, before, "fling kept ticking after touchdown");
+  m.touchend(); // the stopping touch must not click
+  assert.equal(sent.length, before);
+});
+
+test("touchcancel abandons the gesture: no tap, no fling", () => {
+  const { m, sent, clock } = make();
+  m.touchstart({ x: 35, y: 45 });
+  m.touchcancel();
+  m.touchend();
+  assert.deepEqual(sent, []);
+  assert.equal(clock.scheduled, false);
+});
+
+test("cell metrics are read live from the options (pinch rescale)", () => {
+  const sent = [];
+  const opts = { cellW: 10, cellH: 20, send: (...args) => sent.push(args) };
+  const m = createMouseAdapter(opts);
+  opts.cellW = 20;
+  opts.cellH = 40;
+  m.mousedown({ x: 35, y: 45, button: 0 });
+  assert.deepEqual(sent, [["left", "press", "", 1, 1]]);
 });

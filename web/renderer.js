@@ -13,19 +13,12 @@ export class GridRenderer {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.dpr = window.devicePixelRatio || 1;
-    this.fontPx = font.px || DEFAULT_FONT_PX;
     // a configured family still falls back to the monospace stack
     this.fontFamily = font.family
       ? `"${font.family}", ${DEFAULT_FONT_FAMILY}`
       : DEFAULT_FONT_FAMILY;
-
-    this.ctx.font = `${this.fontPx}px ${this.fontFamily}`;
-    const m = this.ctx.measureText("M");
-    this.cellW = Math.ceil(m.width);
-    const ascent = m.fontBoundingBoxAscent ?? this.fontPx * 0.8;
-    const descent = m.fontBoundingBoxDescent ?? this.fontPx * 0.25;
-    this.cellH = Math.ceil(ascent + descent);
-    this.baseline = Math.ceil(ascent);
+    this.setFontPx(font.px || DEFAULT_FONT_PX);
+    this.onMode = null; // (modeName) => void — main.js's virtual-keyboard hook
 
     this.cols = 0;
     this.rows = 0;
@@ -38,6 +31,35 @@ export class GridRenderer {
     this.busy = false;
     this.modeInfo = [];
     this.modeIdx = 0;
+  }
+
+  // (Re)compute cell metrics for a font size. Called mid-session by
+  // pinch-zoom: the caller re-fits and nvim_ui_try_resize's afterwards, but
+  // the canvas is resized (and redrawn at the old grid size) NOW — if the new
+  // cols/rows come out equal, no grid_resize event will arrive to do it.
+  setFontPx(px) {
+    this.fontPx = px;
+    this.ctx.font = `${px}px ${this.fontFamily}`;
+    const m = this.ctx.measureText("M");
+    this.cellW = Math.ceil(m.width);
+    const ascent = m.fontBoundingBoxAscent ?? px * 0.8;
+    const descent = m.fontBoundingBoxDescent ?? px * 0.25;
+    this.cellH = Math.ceil(ascent + descent);
+    this.baseline = Math.ceil(ascent);
+    if (this.cols > 0 && this.rows > 0) {
+      this.sizeCanvas();
+      this.draw();
+    }
+  }
+
+  sizeCanvas() {
+    const cssW = this.cols * this.cellW;
+    const cssH = this.rows * this.cellH;
+    this.canvas.width = Math.round(cssW * this.dpr);
+    this.canvas.height = Math.round(cssH * this.dpr);
+    this.canvas.style.width = `${cssW}px`;
+    this.canvas.style.height = `${cssH}px`;
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
 
   // cols/rows that fit the viewport wrapper; what nvim_ui_attach should use.
@@ -69,13 +91,7 @@ export class GridRenderer {
     this.cells = Array.from({ length: rows }, (_, y) =>
       Array.from({ length: cols }, (_, x) => old[y]?.[x] ?? { text: " ", hl: 0 })
     );
-    const cssW = cols * this.cellW;
-    const cssH = rows * this.cellH;
-    this.canvas.width = Math.round(cssW * this.dpr);
-    this.canvas.height = Math.round(cssH * this.dpr);
-    this.canvas.style.width = `${cssW}px`;
-    this.canvas.style.height = `${cssH}px`;
-    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.sizeCanvas();
   }
 
   ev_default_colors_set(fg, bg, sp) {
@@ -134,6 +150,7 @@ export class GridRenderer {
 
   ev_mode_change(mode, modeIdx) {
     this.modeIdx = modeIdx;
+    if (this.onMode) this.onMode(mode);
   }
 
   ev_busy_start() { this.busy = true; }

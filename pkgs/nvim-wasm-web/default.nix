@@ -12,7 +12,19 @@
 #     };                                 # values are files or strings of Lua
 #     extraLuaDirs = [ ./lua ];          # trees overlaid onto rtp lua/
 #     plugins = [ vimPlugins.mini-nvim ];# runtime dirs -> pack/web/start/*
-#     font = { family = "Iosevka"; px = 18; };
+#     font = {
+#       family = "Iosevka";
+#       px = 18;
+#       # bundled faces: copied to $out/fonts/ and FontFace-loaded by the page
+#       # BEFORE cell metrics are measured, so the grid never depends on the
+#       # visitor's system fonts. Any browser-loadable format (woff2 keeps the
+#       # page light — consider pyftsubset + woff2 for the multi-MB families).
+#       faces = [
+#         { file = "''${iosevka}/…/Iosevka-Regular.woff2"; }
+#         { file = "''${iosevka}/…/Iosevka-Bold.woff2"; weight = "bold"; }
+#         { file = "''${iosevka}/…/Iosevka-Italic.woff2"; style = "italic"; }
+#       ];
+#     };
 #     env = { NVIM_APPNAME = "demo"; };  # extra guest environment
 #     extraXdg = ./xdg;                  # raw overlay over the /xdg tree
 #   }
@@ -45,11 +57,17 @@ lib.makeOverridable (
       url = "https://registry.npmjs.org/@bjorn3/browser_wasi_shim/-/browser_wasi_shim-0.4.2.tgz";
       hash = "sha256-lfKZk1ZFchBCqon+Pr+PoT1Kb6Hq8O+0NKsalWEfCnI=";
     };
+    fontFaces = font.faces or [ ];
     configJson = writeText "config.json" (
       builtins.toJSON {
         font = {
           family = font.family or null;
           px = font.px or null;
+          faces = map (f: {
+            url = "fonts/${baseNameOf f.file}";
+            weight = f.weight or "normal";
+            style = f.style or "normal";
+          }) fontFaces;
         };
         inherit env;
       }
@@ -78,6 +96,12 @@ lib.makeOverridable (
       cp "$browserWasiShim"/LICENSE-MIT $out/wasi/
       cp "$nvimWasi"/nvim.wasm $out/
       cp ${configJson} $out/config.json
+      ${lib.optionalString (fontFaces != [ ]) ''
+        mkdir -p $out/fonts
+        ${lib.concatMapStrings (f: ''
+          cp ${f.file} "$out/fonts/${baseNameOf f.file}"
+        '') fontFaces}
+      ''}
       # GNU format: long paths become 'L' entries, which web/untar.js
       # understands. -h: web/untar.js skips symlinks, so materialize them.
       tar --format=gnu -h -C "$nvimWasi"/runtime -czf $out/runtime.tar.gz .
