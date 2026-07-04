@@ -26,6 +26,7 @@ import { StdinDevice, StdoutDevice, makeAsyncPollOneoff } from "./nvim_io.js";
 import { GridRenderer } from "./renderer.js";
 import { keyToNvim } from "./keys.js";
 import { createMouseAdapter } from "./mouse.js";
+import { createKeyboardFocus } from "./keyboard.js";
 
 const screen = document.getElementById("screen");
 
@@ -192,11 +193,15 @@ function hasJSPI() {
 //     and speak through input/composition events: the textarea holds a
 //     one-char sentinel so backspace always has something to delete, and
 //     whatever lands after the sentinel is forwarded as nvim_input text.
-// On touch devices focus (= keyboard visibility) follows the guest's mode:
-// insert/cmdline/replace/terminal summon it, normal dismisses it — entering a
-// text field on the page brings the keyboard up like a native app. With a
-// `interactive-widget=resizes-content` viewport + dvh sizing the grid
-// re-fits above the keyboard through the normal resize path.
+// On touch devices focus (= keyboard visibility) is decided by the policy in
+// keyboard.js: the guest's mode summons/dismisses it (with "replace" and
+// friends neutral — nvim fakes replace mode-changes behind floats, so scroll
+// would flicker the keyboard), and the #kbdbtn ⌨ button summons it inside a
+// real tap gesture — the only context where mobile browsers reliably raise
+// the OSK — and pins it up through normal-mode navigation (you can't type
+// `i` without a keyboard). With a `interactive-widget=resizes-content`
+// viewport + dvh sizing the grid re-fits above the keyboard through the
+// normal resize path.
 
 function attachKeyboard(sendInput) {
   const kbd = document.getElementById("kbd");
@@ -242,23 +247,33 @@ function attachKeyboard(sendInput) {
   });
 
   arm();
-  const focus = () => {
-    kbd.focus({ preventScroll: true });
-    arm();
+  const policy = createKeyboardFocus({
+    coarse,
+    focus: () => {
+      kbd.focus({ preventScroll: true });
+      arm();
+    },
+    blur: () => kbd.blur(),
+  });
+
+  // The ⌨ toggle (touch only, per CSS). Handled on touchstart/mousedown —
+  // inside the gesture, before the tap could steal focus from the relay;
+  // preventDefault keeps the browser from focusing the button itself (and
+  // touchstart's preventDefault suppresses the synthetic mousedown, so the
+  // two listeners never both fire).
+  const btn = document.getElementById("kbdbtn");
+  const onToggle = (e) => {
+    e.preventDefault();
+    btn.classList.toggle("pinned", policy.toggle());
   };
-  if (!coarse) focus(); // desktop: the relay simply holds focus for keydown
+  btn.addEventListener("touchstart", onToggle, { passive: false });
+  btn.addEventListener("mousedown", onToggle);
 
   return {
     // called on canvas taps/clicks — a user gesture, so focusing from here
-    // (or from the mode change it triggers) is allowed to raise the keyboard
-    poke() {
-      if (!coarse) focus();
-    },
-    onMode(mode) {
-      if (!coarse) return;
-      if (/insert|cmdline|replace|terminal/.test(mode)) focus();
-      else kbd.blur(); // dismiss the keyboard: back to gliding around
-    },
+    // is allowed to raise the keyboard
+    poke: () => policy.poke(),
+    onMode: (mode) => policy.onMode(mode),
   };
 }
 

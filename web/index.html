@@ -57,6 +57,38 @@
     body.interactive #gridwrap { display: flex; }
     body.interactive #screen  { display: none; }
     #grid { outline: none; touch-action: none; }
+    /* keyboard toggle: the OSK bootstrap for touch devices (you cannot type
+       `i` without a keyboard). Tapping it focuses the relay inside a real
+       gesture and pins the keyboard up until tapped again. */
+    #kbdbtn {
+      display: none;
+      position: fixed;
+      right: 0.8rem;
+      bottom: calc(0.8rem + env(safe-area-inset-bottom, 0px));
+      width: 2.6rem;
+      height: 2.6rem;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.35rem;
+      line-height: 1;
+      color: #d8dee9;
+      background: #161a22cc;
+      border: 1px solid #2a3040;
+      border-radius: 50%;
+      opacity: 0.55;
+      z-index: 5;
+      touch-action: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    #kbdbtn.pinned {
+      opacity: 0.95;
+      color: #0e1014;
+      background: #88c0d0;
+      border-color: #88c0d0;
+    }
+    @media (pointer: coarse) {
+      body.interactive #kbdbtn { display: flex; }
+    }
     /* IME relay: a real editable element so mobile browsers summon the
        keyboard; visually nothing (not display:none — that kills focus) */
     #kbd {
@@ -215,6 +247,7 @@
   </div>
   <pre id="screen"></pre>
   <div id="gridwrap"><canvas id="grid" tabindex="0"></canvas></div>
+  <button id="kbdbtn" type="button" aria-label="Toggle keyboard" tabindex="-1">⌨</button>
   <textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off"
             spellcheck="false" aria-hidden="true" tabindex="-1"></textarea>
   <script type="module" src="main.js"></script>
