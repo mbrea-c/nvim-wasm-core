@@ -1,10 +1,11 @@
 # nvim-wasm-core
 
 Upstream [Neovim](https://github.com/neovim/neovim) compiled to **wasm32-wasi**
-so it can run entirely client-side in a web browser. This is **Tier 2** of the
-[`fibrous`](https://github.com/) playground stack: an engine that is completely
-agnostic of fibrous (it's just Neovim-in-WASM) and is consumed as a binary
-artifact by the `fibrous-docs` site.
+so it can run entirely client-side in a web browser (or under any WASI runtime
+such as wasmtime). It is a self-contained library: just Neovim-in-WASM, driven
+over msgpack-RPC, useful to anyone embedding Neovim in the browser. The
+`fibrous-docs` site is one consumer (it embeds the engine via `mkNvimWasmWeb`),
+but the engine has no dependency on or knowledge of it.
 
 ## Architecture
 
