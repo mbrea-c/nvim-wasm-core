@@ -28,7 +28,10 @@ SharedArrayBuffer and no COOP/COEP headers**:
   (the same server every GUI talks to) and `web/` is the UI client — a canvas
   `ext_linegrid` renderer, keyboard → `nvim_input`, and mouse/touch →
   `nvim_input_mouse` (buttons, drag, wheel with px accumulation; on
-  touchscreens a tap is a left click and a finger drag scrolls).
+  touchscreens a tap is a left click and a finger drag scrolls). The renderer
+  also implements the kitty graphics protocol's Unicode placeholders: guest
+  programs that transmit PNGs over stderr APC escapes (as they would to a real
+  kitty/ghostty terminal) get their images painted onto the canvas.
 
 ## Usage
 

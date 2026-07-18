@@ -1,6 +1,17 @@
 // Canvas renderer for Neovim's ext_linegrid UI protocol
 // (:help ui-linegrid). Single outer grid (grid 1), full repaint on flush —
 // a fullscreen terminal is a few thousand cells, trivial for canvas 2D.
+//
+// Kitty Unicode-placeholder images (see graphics.js): a cell whose text is
+// U+10EEEE plus row/col diacritics and whose foreground color carries the
+// image id paints a tile of a transmitted image instead of a glyph. Images
+// arrive via setImage/deleteImage (main.js decodes them off the guest's
+// stderr graphics escapes).
+import { PLACEHOLDER, decodePlaceholder, fitRect } from "./graphics.js";
+
+// U+10EEEE's UTF-16 high surrogate: the cheap per-cell placeholder test.
+const PLACEHOLDER_LEAD = String.fromCodePoint(PLACEHOLDER).charCodeAt(0);
+
 const DEFAULT_FONT_PX = 16;
 const DEFAULT_FONT_FAMILY = '"JetBrains Mono", "Fira Code", ui-monospace, "DejaVu Sans Mono", monospace';
 
@@ -31,6 +42,59 @@ export class GridRenderer {
     this.busy = false;
     this.modeInfo = [];
     this.modeIdx = 0;
+    this.images = new Map(); // id -> { bitmap, cols, rows, scaled }
+  }
+
+  // A transmitted image (id from the graphics escape, bitmap already
+  // decoded). cols/rows are its virtual-placement cell box; when the escape
+  // carried none, size it naturally at the current cell metrics.
+  setImage(id, bitmap, cols, rows) {
+    if (!cols) cols = Math.max(1, Math.ceil(bitmap.width / this.cellW));
+    if (!rows) rows = Math.max(1, Math.ceil(bitmap.height / this.cellH));
+    this.images.set(id, { bitmap, cols, rows, scaled: null });
+    if (this.cols > 0) this.draw();
+  }
+
+  deleteImage(id) {
+    if (this.images.delete(id) && this.cols > 0) this.draw();
+  }
+
+  // The image pre-scaled to its cell box at the current metrics (recomputed
+  // after font/dpr changes): an offscreen canvas of cols*cellW x rows*cellH
+  // device pixels, the image letterboxed into it — per-cell tiles then blit
+  // 1:1 slices out of it.
+  scaledImage(img) {
+    const { cellW, cellH, dpr } = this;
+    const s = img.scaled;
+    if (s && s.cellW === cellW && s.cellH === cellH && s.dpr === dpr) return s.canvas;
+    const w = Math.max(1, Math.round(img.cols * cellW * dpr));
+    const h = Math.max(1, Math.round(img.rows * cellH * dpr));
+    const canvas =
+      typeof OffscreenCanvas !== "undefined"
+        ? new OffscreenCanvas(w, h)
+        : Object.assign(document.createElement("canvas"), { width: w, height: h });
+    const ctx = canvas.getContext("2d");
+    const fit = fitRect(img.bitmap.width, img.bitmap.height, w, h);
+    ctx.drawImage(img.bitmap, fit.x, fit.y, fit.w, fit.h);
+    img.scaled = { canvas, cellW, cellH, dpr };
+    return canvas;
+  }
+
+  // Paint the image tile a placeholder cell addresses, or nothing when its
+  // image has not arrived (still decoding, or never transmitted) — a skipped
+  // cell beats a tofu glyph either way. Returns the resolved image column
+  // (for left-to-right col inference) or null.
+  drawImageCell(ph, fg, x, y, inferredCol) {
+    const id = ((ph.idMsb << 24) | (fg & 0xffffff)) >>> 0;
+    const col = ph.col !== null ? ph.col : inferredCol;
+    const img = this.images.get(id);
+    if (!img || col === null || col >= img.cols || ph.row >= img.rows) return col;
+    const src = this.scaledImage(img);
+    const sw = src.width / img.cols;
+    const sh = src.height / img.rows;
+    const { cellW, cellH } = this;
+    this.ctx.drawImage(src, col * sw, ph.row * sh, sw, sh, x * cellW, y * cellH, cellW, cellH);
+    return col;
   }
 
   // (Re)compute cell metrics for a font size. Called mid-session by
@@ -188,9 +252,19 @@ export class GridRenderer {
         x = end;
       }
       // glyphs + decorations
+      let phCol = null; // last image column in this row, for col inference
       for (let x = 0; x < this.cols; x++) {
         const cell = line[x];
         const { fg, sp, attrs } = this.resolve(cell.hl);
+        if (cell.text.charCodeAt(0) === PLACEHOLDER_LEAD) {
+          const ph = decodePlaceholder(cell.text);
+          if (ph) {
+            const col = this.drawImageCell(ph, fg, x, y, phCol === null ? 0 : phCol + 1);
+            phCol = col;
+            continue;
+          }
+        }
+        phCol = null;
         if (cell.text !== " " && cell.text !== "") {
           ctx.font = `${attrs.italic ? "italic " : ""}${attrs.bold ? "bold " : ""}${this.fontPx}px ${this.fontFamily}`;
           ctx.fillStyle = cssColor(fg);
@@ -223,6 +297,16 @@ export class GridRenderer {
     if (shape === "block") {
       const cell = this.cells[row][col];
       const { fg, bg } = this.resolve(cell.hl);
+      // over an image cell the tile stays on top (as in kitty, where
+      // placements draw above the cursor); the fg block would be a random
+      // id-derived color and the "glyph" a tofu cluster
+      if (cell.text.charCodeAt(0) === PLACEHOLDER_LEAD) {
+        const ph = decodePlaceholder(cell.text);
+        if (ph) {
+          this.drawImageCell(ph, fg, col, row, null);
+          return;
+        }
+      }
       ctx.fillStyle = cssColor(fg);
       ctx.fillRect(x, y, cellW, cellH);
       if (cell.text !== " " && cell.text !== "") {

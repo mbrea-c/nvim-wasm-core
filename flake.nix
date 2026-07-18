@@ -493,16 +493,18 @@
 
           # The web client's DOM-free logic modules run under plain node:
           # mouse.js (px→cell, drag/move dedupe, wheel accumulation, tap vs
-          # touch-scroll, fling) and keyboard.js (the virtual-keyboard focus
+          # touch-scroll, fling), keyboard.js (the virtual-keyboard focus
           # policy — mode-driven summon/dismiss with the behind-float fake
-          # "replace" neutral, ⌨-button pinning).
+          # "replace" neutral, ⌨-button pinning) and graphics.js (the kitty
+          # graphics APC stream parser + Unicode-placeholder decoding behind
+          # in-browser images).
           web-mouse-unit =
             pkgs.runCommandLocal "web-mouse-unit"
               {
                 nativeBuildInputs = [ pkgs.nodejs ];
               }
               ''
-                node --test ${./web}/mouse.test.mjs ${./web}/keyboard.test.mjs
+                node --test ${./web}/mouse.test.mjs ${./web}/keyboard.test.mjs ${./web}/graphics.test.mjs
                 touch "$out"
               '';
 

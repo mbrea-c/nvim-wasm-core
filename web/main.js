@@ -23,6 +23,7 @@ import {
 import { untar } from "./untar.js";
 import { encode, StreamDecoder } from "./msgpack.js";
 import { StdinDevice, StdoutDevice, makeAsyncPollOneoff } from "./nvim_io.js";
+import { GraphicsParser, decodeBase64 } from "./graphics.js";
 import { GridRenderer } from "./renderer.js";
 import { keyToNvim } from "./keys.js";
 import { createMouseAdapter } from "./mouse.js";
@@ -307,9 +308,31 @@ async function runInteractive(module, runtimeContents, xdgContents, config) {
       // for a plain ui_attach session.
     }
   });
-  const stderr = new ConsoleStdout((buf) =>
-    console.warn("[nvim stderr]", new TextDecoder().decode(buf))
-  );
+  // stderr carries two things: ordinary diagnostics, and kitty graphics
+  // escapes from guest programs that write images to v:stderr (the terminal
+  // side channel). The parser turns the escapes into renderer images —
+  // Unicode-placeholder cells in the grid then paint them — and forwards
+  // everything else to the console as before.
+  const stderrText = new TextDecoder();
+  const graphics = new GraphicsParser({
+    onText: (bytes) => console.warn("[nvim stderr]", stderrText.decode(bytes)),
+    onCommand: async (cmd) => {
+      if (cmd.action === "transmit" && cmd.id !== null) {
+        try {
+          const blob = new Blob([decodeBase64(cmd.payload)], { type: "image/png" });
+          const bitmap = await createImageBitmap(blob);
+          renderer.setImage(cmd.id, bitmap, cmd.cols, cmd.rows);
+        } catch (err) {
+          console.warn("[graphics] image decode failed:", err);
+        }
+      } else if (cmd.action === "delete" && cmd.id !== null) {
+        renderer.deleteImage(cmd.id);
+      }
+      // queries want a terminal reply; there is no back channel into the
+      // guest's input from here, so they time out guest-side (harmless)
+    },
+  });
+  const stderr = new ConsoleStdout((buf) => graphics.push(buf.slice()));
 
   const fds = [
     stdin,
